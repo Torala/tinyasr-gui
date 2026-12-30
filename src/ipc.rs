@@ -226,12 +226,12 @@ mod platform {
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
             && !dir.is_empty()
         {
-            return PathBuf::from(dir).join("tinyasr-gui.sock");
+            return PathBuf::from(dir).join("tinyasr-gui-zh.sock");
         }
         let uid = unsafe { geteuid() };
         std::env::temp_dir()
             .join(format!("tinyasr-gui-{uid}"))
-            .join("tinyasr-gui.sock")
+            .join("tinyasr-gui-zh.sock")
     }
 
     pub fn send_request_to(path: &Path, req: IpcRequest) -> Result<String> {
@@ -422,7 +422,7 @@ mod platform {
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect::<String>();
-        format!(r"\\.\pipe\tinyasr-gui-{user}")
+        format!(r"\\.\pipe\tinyasr-gui-zh-{user}")
     }
 
     pub fn send_request(req: IpcRequest) -> Result<String> {
@@ -577,7 +577,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tinyasr-ipc-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("tinyasr-gui.sock");
+        let sock = dir.join("tinyasr-gui-zh.sock");
 
         let settings = AppSettings {
             custom_models_dir: dir.join("empty-models").to_string_lossy().to_string(),
@@ -641,7 +641,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tinyasr-ipc-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("tinyasr-gui.sock");
+        let sock = dir.join("tinyasr-gui-zh.sock");
 
         // Leave behind a dead/stale socket file
         std::fs::write(&sock, b"stale").unwrap();

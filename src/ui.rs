@@ -299,7 +299,7 @@ fn CustomSelect(
     is_rtl: bool,
     #[props(default = false)] disabled: bool,
     #[props(default = "Select…".to_string())] placeholder: String,
-    #[props(default = "No options available".to_string())] empty_label: String,
+    #[props(default = "没有可用选项".to_string())] empty_label: String,
     on_change: EventHandler<String>,
 ) -> Element {
     let mut is_open = use_signal(|| false);
@@ -1083,6 +1083,11 @@ pub fn App() -> Element {
                     let mut apply_fn = apply.clone();
                     apply_fn(next);
                     let msg = match (vad_ok, lang) {
+                        (true, UiLanguage::Zh) => format!("已启用本地模型「{}」。", meta.file_name),
+                        (false, UiLanguage::Zh) => format!(
+                            "已添加「{}」。请选择或下载 Silero VAD 后开始识别。",
+                            meta.file_name
+                        ),
                         (true, UiLanguage::En) => {
                             format!("Activated local model '{}'.", meta.file_name)
                         }
@@ -1114,7 +1119,7 @@ pub fn App() -> Element {
             let mut reg_done = reg.clone();
             spawn(async move {
                 let picked = rfd::AsyncFileDialog::new()
-                    .set_title("Select TinyASR Model (.tzf or .tzf.gz)")
+                    .set_title("选择 TinyASR 模型（.tzf 或 .tzf.gz）")
                     .add_filter("TinyASR Models (.tzf, .tzf.gz)", &["tzf", "gz"])
                     .pick_file()
                     .await;
@@ -1132,7 +1137,7 @@ pub fn App() -> Element {
             let mut apply_done = apply.clone();
             spawn(async move {
                 let picked = rfd::AsyncFileDialog::new()
-                    .set_title("Select Silero VAD (silero_vad.onnx or .onnx.gz)")
+                    .set_title("选择 Silero VAD（silero_vad.onnx 或 .onnx.gz）")
                     .add_filter("Silero VAD (.onnx, .gz)", &["onnx", "gz"])
                     .pick_file()
                     .await;
@@ -1166,7 +1171,7 @@ pub fn App() -> Element {
             let mut apply_done = apply.clone();
             spawn(async move {
                 if let Some(folder) = rfd::AsyncFileDialog::new()
-                    .set_title("Select Models Directory")
+                    .set_title("选择模型目录")
                     .pick_folder()
                     .await
                 {
@@ -1287,6 +1292,7 @@ pub fn App() -> Element {
                         let l = next.ui_lang;
                         apply_done(next);
                         let msg = match l {
+                            UiLanguage::Zh => format!("模型「{model_file}」已就绪。"),
                             UiLanguage::En => format!("Model '{model_file}' is ready."),
                             UiLanguage::Fa => format!("مدل «{model_file}» دانلود و فعال شد."),
                         };
@@ -1542,28 +1548,6 @@ pub fn App() -> Element {
                             }
                         }
 
-                        // Instant EN / فا Bilingual Toggle Pill
-                        button {
-                            r#type: "button",
-                            title: "{s.lang_toggle_title}",
-                            class: if dark {
-                                "shrink-0 rounded-md border border-zinc-800 bg-zinc-950 hover:border-zinc-700 px-2 py-1 text-[11px] font-medium text-zinc-300 cursor-pointer transition-colors"
-                            } else {
-                                "shrink-0 rounded-md border border-zinc-200 bg-zinc-50 hover:border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-700 cursor-pointer transition-colors"
-                            },
-                            onclick: {
-                                let mut apply = apply_settings.clone();
-                                move |_| {
-                                    let mut next = settings.read().clone();
-                                    next.ui_lang = next.ui_lang.toggle();
-                                    apply(next);
-                                }
-                            },
-                            match ui_lang {
-                                UiLanguage::En => "فارسی",
-                                UiLanguage::Fa => "EN",
-                            }
-                        }
                     }
 
                     nav { class: "space-y-1",
@@ -2636,7 +2620,7 @@ pub fn App() -> Element {
                                                                     } else {
                                                                         let dir = next.resolve_models_dir();
                                                                         if let Err(e) = delete_model_from_disk(&dir, &file) {
-                                                                            error_banner.set(Some(format!("Failed deleting {file}: {e}")));
+                                                                            error_banner.set(Some(format!("无法删除 {file}：{e}")));
                                                                             return;
                                                                         }
                                                                     }

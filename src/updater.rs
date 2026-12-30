@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
-pub const APP_REPO_OWNER: &str = "Hr-ArshA";
+pub const APP_REPO_OWNER: &str = "Torala";
 pub const APP_REPO_NAME: &str = "tinyasr-gui";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -412,6 +412,7 @@ pub async fn download_and_install_update(
         .context("Failed building HTTPS client")?;
 
     let stage_dl = match ui_lang {
+        UiLanguage::Zh => format!("正在下载 v{}（{asset_name}）…", release.version),
         UiLanguage::En => format!("Downloading v{} ({asset_name})…", release.version),
         UiLanguage::Fa => format!("در حال دانلود نسخه {} ({asset_name})…", release.version),
     };
@@ -467,6 +468,7 @@ pub async fn download_and_install_update(
 
     // 2. Verify SHA-256 against SHA256SUMS.txt if present
     let stage_verify = match ui_lang {
+        UiLanguage::Zh => "正在校验 SHA-256…".to_string(),
         UiLanguage::En => "Verifying SHA-256 checksum…".to_string(),
         UiLanguage::Fa => "در حال بررسی اصالت فایل (SHA-256)…".to_string(),
     };
@@ -494,6 +496,7 @@ pub async fn download_and_install_update(
 
     // 3. Extract new executable into staging file beside current_exe
     let stage_install = match ui_lang {
+        UiLanguage::Zh => "正在安装更新…".to_string(),
         UiLanguage::En => "Installing update…".to_string(),
         UiLanguage::Fa => "در حال نصب نسخه جدید…".to_string(),
     };

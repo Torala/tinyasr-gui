@@ -34,7 +34,7 @@ fn build_tailwind_head() -> String {
             width: 100%;
             height: 100%;
             overflow: hidden;
-            font-family: "Inter", "Vazirmatn", "IRANSansX", "IRANSans", "Noto Sans Arabic", "Noto Naskh Arabic", "Segoe UI", "Tahoma", system-ui, -apple-system, sans-serif;
+            font-family: "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", "IRANSansX", "IRANSans", "Noto Sans Arabic", "Noto Naskh Arabic", "Tahoma", system-ui, -apple-system, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
         .grid-cols-24 {
@@ -138,7 +138,7 @@ fn main() {
     let win_icon = WindowIcon::from_rgba(win_rgba, 64, 64).ok();
 
     let mut win_builder = WindowBuilder::new()
-        .with_title("TinyASR Studio")
+        .with_title("TinyASR Studio 中文版")
         .with_inner_size(LogicalSize::new(1000.0, 700.0))
         .with_min_inner_size(LogicalSize::new(780.0, 540.0))
         .with_visible(!initial_settings.start_minimized);

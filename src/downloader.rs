@@ -95,6 +95,7 @@ pub async fn download_vad_only(
     let vad_file = "silero_vad.onnx.gz";
     let vad_dest = models_dir.join(vad_file);
     let stage = match ui_lang {
+        UiLanguage::Zh => "正在下载 Silero VAD（silero_vad.onnx.gz）…",
         UiLanguage::En => "Downloading Silero VAD (silero_vad.onnx.gz)…",
         UiLanguage::Fa => "در حال دانلود Silero VAD (silero_vad.onnx.gz)…",
     };
@@ -139,6 +140,7 @@ pub async fn download_model_bundle(
         let vad_file = "silero_vad.onnx.gz";
         let vad_dest = models_dir.join(vad_file);
         let vad_stage = match ui_lang {
+            UiLanguage::Zh => "第 1 步，共 2 步 · 正在下载 Silero VAD…",
             UiLanguage::En => "Step 1/2 · Downloading Silero VAD (silero_vad.onnx.gz)…",
             UiLanguage::Fa => "مرحله ۱ از ۲ · دانلود Silero VAD…",
         };
@@ -168,6 +170,8 @@ pub async fn download_model_bundle(
         None
     };
     let stage = match (need_vad, ui_lang) {
+        (true, UiLanguage::Zh) => format!("第 2 步，共 2 步 · 正在下载 {gz_name}…"),
+        (false, UiLanguage::Zh) => format!("正在下载 {gz_name}…"),
         (true, UiLanguage::En) => format!("Step 2/2 · Downloading {gz_name}…"),
         (true, UiLanguage::Fa) => format!("مرحله ۲ از ۲ · دانلود {gz_name}…"),
         (false, UiLanguage::En) => format!("Downloading {gz_name}…"),

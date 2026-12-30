@@ -52,6 +52,7 @@ impl InjectionMethod {
 #[serde(default)]
 pub struct AppSettings {
     // Interface Language & Theme
+    #[serde(skip_deserializing)]
     pub ui_lang: UiLanguage,
     pub dark_mode: bool,
 
@@ -96,7 +97,7 @@ impl Default for AppSettings {
             .map(|n| n.get().clamp(1, 4))
             .unwrap_or(2);
         Self {
-            ui_lang: UiLanguage::En,
+            ui_lang: UiLanguage::Zh,
             dark_mode: true,
             selected_mic: None,
             mic_gain: 1.0,
@@ -120,7 +121,7 @@ impl Default for AppSettings {
             hide_on_start_writing: true,
             global_hotkey_enabled: true,
             global_hotkey: "Ctrl+Shift+Space".to_string(),
-            auto_check_updates: true,
+            auto_check_updates: false,
             skipped_update_version: String::new(),
         }
     }
@@ -129,7 +130,7 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn config_path() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("tinyasr-gui").join("settings.json")
+        base.join("tinyasr-gui-zh").join("settings.json")
     }
 
     pub fn default_managed_models_dir() -> PathBuf {
@@ -155,7 +156,14 @@ impl AppSettings {
             }
             return parsed;
         }
-        Self::default()
+        let mut settings = Self::default();
+        if settings.has_vad_available() && model_exists_in(&settings.resolve_models_dir(), "zh.tzf")
+        {
+            settings.model_file = "zh.tzf".to_string();
+        } else {
+            settings.model_file = first_installed_model(&settings).unwrap_or_default();
+        }
+        settings
     }
 
     pub fn save(&self) -> Result<()> {
@@ -169,10 +177,18 @@ impl AppSettings {
     }
 
     pub fn resolve_models_dir(&self) -> PathBuf {
+        let exe = std::env::current_exe().ok();
+        self.resolve_models_dir_from(exe.as_deref())
+    }
+
+    fn resolve_models_dir_from(&self, exe: Option<&Path>) -> PathBuf {
         if !self.custom_models_dir.trim().is_empty() {
             return PathBuf::from(self.custom_models_dir.trim());
         }
-        Self::default_managed_models_dir()
+        exe.and_then(Path::parent)
+            .map(|dir| dir.join("models"))
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(Self::default_managed_models_dir)
     }
 
     /// Resolves the actual `.tzf` or `.tzf.gz` file path for `self.model_file`, supporting both
@@ -577,6 +593,7 @@ pub fn discover_models_for_settings(settings: &AppSettings) -> Vec<ModelCatalogI
 
         let title = match ui_lang {
             UiLanguage::En => format!("Local model · {file_name}"),
+            UiLanguage::Zh => format!("本地模型 · {file_name}"),
             UiLanguage::Fa => format!("مدل محلی · {file_name}"),
         };
 
@@ -625,6 +642,7 @@ pub fn discover_models_for_settings(settings: &AppSettings) -> Vec<ModelCatalogI
                 let langs = info.map(|i| i.langs).unwrap_or_default();
                 let title = match ui_lang {
                     UiLanguage::En => format!("Local model · {base_file}"),
+                    UiLanguage::Zh => format!("本地模型 · {base_file}"),
                     UiLanguage::Fa => format!("مدل محلی · {base_file}"),
                 };
                 out.push(ModelCatalogItem {
@@ -731,10 +749,11 @@ mod tests {
     #[test]
     fn settings_serde_defaults_backward_compatibly_and_resolves_side_by_side_vad() {
         // Legacy/partial JSON missing newer fields must deserialize with sensible defaults
-        let parsed: AppSettings = serde_json::from_str(r#"{"dark_mode": false}"#).unwrap();
+        let parsed: AppSettings =
+            serde_json::from_str(r#"{"dark_mode": false, "ui_lang":"fa"}"#).unwrap();
         assert!(!parsed.dark_mode);
-        assert!(parsed.auto_check_updates);
-        assert_eq!(parsed.ui_lang, UiLanguage::En);
+        assert!(!parsed.auto_check_updates);
+        assert_eq!(parsed.ui_lang, UiLanguage::Zh);
         assert_eq!(parsed.repo_url, DEFAULT_REPO_URL);
 
         let dir = std::env::temp_dir().join(format!("tinyasr-vad-res-{}", std::process::id()));
