@@ -34,9 +34,11 @@ Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/si
 Filename: "{app}\tinyasr-gui.exe"; Description: "启动 TinyASR Studio 中文版"; Flags: postinstall nowait skipifsilent
 
 [Code]
+const
+  Client = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
 function HasWebView2: Boolean;
 var Version: String;
-const Client = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 begin
   Result := (RegQueryStringValue(HKLM32, Client, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
             (RegQueryStringValue(HKCU32, Client, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
