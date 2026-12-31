@@ -689,6 +689,40 @@ pub fn App() -> Element {
     let mut manual_local_path = use_signal(String::new);
     let mut toast_msg = use_signal(|| Option::<String>::None);
     let mut error_banner = use_signal(|| Option::<String>::None);
+    let mut file_text = use_signal(String::new);
+    let mut file_task = use_signal(|| None::<Arc<AtomicBool>>);
+    let busy = file_task.read().is_some();
+    let pick_audio = move |batch: bool| {
+        spawn(async move {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("选择音频文件")
+                .add_filter("音频", &["wav", "mp3", "m4a", "aac", "flac", "ogg"]);
+            let files = if batch {
+                dialog.pick_files().await
+            } else {
+                dialog.pick_file().await.map(|f| vec![f])
+            };
+            let Some(files) = files else { return };
+            if file_task.read().is_some() {
+                return;
+            }
+            let paths = files.iter().map(|f| f.path().to_owned()).collect();
+            let current = settings.read().clone();
+            let flag = Arc::new(AtomicBool::new(false));
+            file_task.set(Some(flag.clone()));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let job = tokio::task::spawn_blocking(move || {
+                crate::engine::transcribe_files(paths, current, flag, tx)
+            });
+            while let Some(msg) = rx.recv().await {
+                file_text.write().push_str(&msg);
+            }
+            if let Err(e) = job.await.map_err(anyhow::Error::from).and_then(|x| x) {
+                error_banner.set(Some(format!("文件识别失败 · {e}")));
+            }
+            file_task.set(None);
+        });
+    };
     let hotkey_reg_error = use_signal(|| Option::<String>::None);
     let is_wayland = is_wayland_session();
 
@@ -915,12 +949,6 @@ pub fn App() -> Element {
                         IpcUiEvent::ShowWindow => {
                             restore_main_window();
                         }
-                        IpcUiEvent::HideWindowIfVisible => {
-                            let w = window();
-                            if w.window.is_visible() {
-                                w.set_visible(false);
-                            }
-                        }
                         IpcUiEvent::PromptNeedModel => {
                             let lang = settings.read().ui_lang;
                             active_tab.set(NavTab::Recognition);
@@ -981,6 +1009,17 @@ pub fn App() -> Element {
                     let ui_lang = settings.read().ui_lang;
                     let ts = tr(ui_lang);
                     let is_writing = latest.status.is_writing_external();
+                    if is_writing
+                        && !snap.peek().status.is_writing_external()
+                        && settings.peek().hide_on_start_writing
+                    {
+                        window().set_visible(false);
+                    }
+                    if matches!(latest.status, EngineStatus::Error(_))
+                        && latest.status != snap.peek().status
+                    {
+                        restore_main_window();
+                    }
                     let status_text = match &latest.status {
                         EngineStatus::NoModelInstalled => ts.tray_status_no_model.to_string(),
                         EngineStatus::Idle => ts.tray_status_ready.to_string(),
@@ -992,6 +1031,9 @@ pub fn App() -> Element {
                                 &latest.active_lang
                             };
                             format!("{} ({l})", ts.tray_status_writing)
+                        }
+                        EngineStatus::Listening(SessionMode::SystemAudio) => {
+                            "正在识别系统音频".into()
                         }
                         EngineStatus::Listening(SessionMode::TestPreviewOnly) => {
                             ts.tray_status_preview.to_string()
@@ -1451,6 +1493,7 @@ pub fn App() -> Element {
     let subtle_txt = "text-zinc-500";
 
     let is_writing = cur_snap.status.is_writing_external();
+    let system = cur_snap.status == EngineStatus::Listening(SessionMode::SystemAudio);
     let is_testing = cur_snap.status == EngineStatus::Listening(SessionMode::TestPreviewOnly);
     let is_loading = matches!(cur_snap.status, EngineStatus::LoadingModel(_));
     let is_downloading = dl_progress.read().is_some();
@@ -1624,7 +1667,7 @@ pub fn App() -> Element {
                                         EngineStatus::Idle => "h-1.5 w-1.5 rounded-full bg-teal-500",
                                         EngineStatus::LoadingModel(_) => "h-1.5 w-1.5 rounded-full bg-amber-400",
                                         EngineStatus::Listening(SessionMode::WriteExternal) => "h-1.5 w-1.5 rounded-full bg-red-500",
-                                        EngineStatus::Listening(SessionMode::TestPreviewOnly) => "h-1.5 w-1.5 rounded-full bg-teal-400",
+                                        EngineStatus::Listening(_) => "h-1.5 w-1.5 rounded-full bg-teal-400",
                                         EngineStatus::Error(_) => "h-1.5 w-1.5 rounded-full bg-red-500",
                                     }
                                 }
@@ -1634,6 +1677,7 @@ pub fn App() -> Element {
                                         EngineStatus::Idle => s.status_ready,
                                         EngineStatus::LoadingModel(_) => s.status_loading,
                                         EngineStatus::Listening(SessionMode::WriteExternal) => s.status_writing,
+                                        EngineStatus::Listening(SessionMode::SystemAudio) => "系统音频识别中",
                                         EngineStatus::Listening(SessionMode::TestPreviewOnly) => s.status_preview,
                                         EngineStatus::Error(_) => s.status_error,
                                     }
@@ -1988,7 +2032,7 @@ pub fn App() -> Element {
                                 div { class: "flex items-center gap-2.5",
                                     button {
                                         r#type: "button",
-                                        disabled: is_loading,
+                                        disabled: system || is_loading,
                                         class: if is_writing {
                                             "rounded-lg bg-red-600 hover:bg-red-500 px-4 py-2.5 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer transition-colors duration-150"
                                         } else if !has_model_ready {
@@ -2004,9 +2048,6 @@ pub fn App() -> Element {
                                                 } else if !has_model_ready {
                                                     active_tab.set(NavTab::Recognition);
                                                 } else {
-                                                    if settings.read().hide_on_start_writing {
-                                                        window().set_visible(false);
-                                                    }
                                                     eng.send(EngineCommand::Start(SessionMode::WriteExternal));
                                                 }
                                             }
@@ -2031,7 +2072,7 @@ pub fn App() -> Element {
 
                                     button {
                                         r#type: "button",
-                                        disabled: is_loading || !has_model_ready,
+                                        disabled: system || is_loading || !has_model_ready,
                                         class: if is_testing {
                                             "rounded-lg border border-teal-500 bg-teal-500/15 px-3.5 py-2.5 text-xs font-medium text-teal-400 cursor-pointer transition-colors duration-150"
                                         } else {
@@ -2050,6 +2091,39 @@ pub fn App() -> Element {
                                         if is_testing { "{s.btn_stop_test}" } else { "{s.btn_test_mic}" }
                                     }
                                 }
+                            }
+
+                            div { class: "mt-4 flex flex-wrap gap-2 items-center",
+                                if cfg!(windows) {
+                                    button { class: "{btn_secondary}", disabled: !has_model_ready && !system || is_loading || is_testing || is_writing,
+                                        onclick: {let eng = engine.clone(); move |_| {
+                                            eng.send(if system { EngineCommand::Stop } else {EngineCommand::Start(SessionMode::SystemAudio)});
+                                        }},
+                                        if system { "停止系统音频" } else { "识别系统音频" }
+                                    }
+                                }
+                                for batch in [false,true] {
+                                    button {class: "{btn_secondary}", disabled: busy || is_loading || !has_model_ready,
+                                        onclick: move |_| pick_audio(batch),
+                                        if batch { "批量识别" } else { "单文件识别" }
+                                    }
+                                }
+                                if busy {
+                                    button {class: "{btn_secondary}", onclick: move |_| {
+                                        if let Some(flag) = file_task.read().as_ref() { flag.store(true, Ordering::Relaxed); }
+                                    }, "取消文件识别" }
+                                }
+                            }
+                            p { class: "mt-2 text-xs {muted_txt}", "系统音频采集默认播放设备的声音。文件支持 WAV、MP3、M4A、AAC、FLAC 和 Ogg Vorbis。" }
+                            if busy || !file_text.read().is_empty() {
+                                div {class: "mt-4 flex items-center gap-2 text-xs",
+                                    if busy { "文件识别中…" } else { "文件识别结果" }
+                                    button {class: "{btn_secondary}", onclick: move |_| {
+                                        if let Err(e) = arboard::Clipboard::new().and_then(|mut cb|cb.set_text(file_text.read().clone())) {error_banner.set(Some(e.to_string()));}
+                                    }, "复制结果" }
+                                    button {class: "{btn_secondary}", disabled: busy, onclick: move |_| file_text.set(String::new()), "清空结果" }
+                                }
+                                pre {class: "mt-2 select-text text-sm overflow-y-auto whitespace-pre-wrap", style: "max-height: 240px; overflow-wrap: anywhere;", "{file_text}" }
                             }
 
                             // Studio Focal Point: 24-Segment Signal Meter + Telemetry Strip

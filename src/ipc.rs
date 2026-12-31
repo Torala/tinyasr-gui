@@ -53,7 +53,6 @@ pub enum CliAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcUiEvent {
     ShowWindow,
-    HideWindowIfVisible,
     PromptNeedModel,
     Quit,
 }
@@ -142,18 +141,15 @@ fn handle_request(
 ) -> String {
     match req {
         IpcRequest::Toggle => {
-            let (has_model, hide_on_start) = live_settings
+            let has_model = live_settings
                 .read()
-                .map(|s| (s.has_selected_model_on_disk(), s.hide_on_start_writing))
-                .unwrap_or((false, true));
+                .map(|s| s.has_selected_model_on_disk())
+                .unwrap_or(false);
             if !has_model {
                 let _ = ui_tx.send(IpcUiEvent::PromptNeedModel);
                 return "no-model".to_string();
             }
             let was_writing = engine.read_snapshot().status.is_writing_external();
-            if !was_writing && hide_on_start {
-                let _ = ui_tx.send(IpcUiEvent::HideWindowIfVisible);
-            }
             engine.send(EngineCommand::ToggleWriteExternal);
             if was_writing {
                 "stopped".to_string()
@@ -162,19 +158,16 @@ fn handle_request(
             }
         }
         IpcRequest::Start => {
-            let (has_model, hide_on_start) = live_settings
+            let has_model = live_settings
                 .read()
-                .map(|s| (s.has_selected_model_on_disk(), s.hide_on_start_writing))
-                .unwrap_or((false, true));
+                .map(|s| s.has_selected_model_on_disk())
+                .unwrap_or(false);
             if !has_model {
                 let _ = ui_tx.send(IpcUiEvent::PromptNeedModel);
                 return "no-model".to_string();
             }
             if engine.read_snapshot().status.is_writing_external() {
                 return "already-writing".to_string();
-            }
-            if hide_on_start {
-                let _ = ui_tx.send(IpcUiEvent::HideWindowIfVisible);
             }
             engine.send(EngineCommand::Start(SessionMode::WriteExternal));
             "started".to_string()
@@ -191,6 +184,7 @@ fn handle_request(
                 EngineStatus::LoadingModel(_) => "loading",
                 EngineStatus::Listening(SessionMode::WriteExternal) => "writing",
                 EngineStatus::Listening(SessionMode::TestPreviewOnly) => "testing",
+                EngineStatus::Listening(SessionMode::SystemAudio) => "system",
                 EngineStatus::Error(_) => "error",
             }
             .to_string()

@@ -1,4 +1,4 @@
-﻿#define AppVersion "0.3.0"
+﻿#define AppVersion "0.4.0"
 [Setup]
 AppId=TinyASRStudioZh
 AppName=TinyASR Studio 中文版
@@ -9,7 +9,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#GetEnv("TINYASR_DIST")}
-OutputBaseFilename=TinyASR-Studio-zh-CN-0.3.0-win-x64-offline-setup
+OutputBaseFilename=TinyASR-Studio-zh-CN-0.4.0-win-x64-offline-setup
 Compression=none
 WizardStyle=modern
 UninstallDisplayIcon={app}\tinyasr-gui.exe

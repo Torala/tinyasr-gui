@@ -43,7 +43,7 @@ pub fn list_microphones() -> Vec<MicDeviceInfo> {
             }
             let is_default = default_name.as_deref() == Some(name.as_str());
             let label = if is_default {
-                format!("{name} (System Default)")
+                format!("{name} (系统默认)")
             } else {
                 name.clone()
             };
@@ -135,7 +135,6 @@ impl Resampler16k {
         }
     }
 
-    #[cfg(test)]
     pub fn flush(&mut self) -> Option<Vec<f32>> {
         if self.out_buf.is_empty() {
             None
@@ -196,36 +195,35 @@ pub struct ActiveMicCapture {
     pub sample_rate: u32,
 }
 
-pub fn start_mic_capture(
+fn require_microphone(mic: Option<cpal::Device>) -> Result<cpal::Device> {
+    mic.context("未找到可用麦克风。请在「音频输入」中重新选择，或改用文件识别、系统音频。")
+}
+
+pub fn start_capture(
+    system: bool,
     selected_mic: Option<&str>,
     params: Arc<LiveAudioParams>,
     frame_tx: Option<Sender<Vec<f32>>>,
 ) -> Result<ActiveMicCapture> {
     let host = cpal::default_host();
-    let device = match selected_mic.filter(|s| !s.is_empty()) {
-        Some(wanted) => {
-            let mut found = None;
-            if let Ok(devs) = host.input_devices() {
-                for d in devs {
-                    if dev_name(&d) == wanted {
-                        found = Some(d);
-                        break;
-                    }
-                }
-            }
-            found
-                .or_else(|| host.default_input_device())
-                .ok_or_else(|| anyhow!("No audio input microphone found on this system"))?
-        }
-        None => host
-            .default_input_device()
-            .ok_or_else(|| anyhow!("No default microphone device found"))?,
+    let device = if system {
+        host.default_output_device()
+            .context("未找到默认播放设备，请连接音箱或耳机。")?
+    } else {
+        let mic = match selected_mic.filter(|s| !s.is_empty()) {
+            Some(wanted) => host.input_devices()?.find(|d| dev_name(d) == wanted),
+            None => host.default_input_device(),
+        };
+        require_microphone(mic)?
     };
 
     let device_name = dev_name(&device);
-    let supported_cfg = device
-        .default_input_config()
-        .with_context(|| format!("Failed to query input config for '{device_name}'"))?;
+    let supported_cfg = if system {
+        device.default_output_config()
+    } else {
+        device.default_input_config()
+    }
+    .with_context(|| format!("无法读取音频设备配置 {device_name}"))?;
 
     let sample_format = supported_cfg.sample_format();
     let config: cpal::StreamConfig = supported_cfg.into();
@@ -331,13 +329,13 @@ pub fn start_mic_capture(
             )?
         }
         other => {
-            return Err(anyhow!("Unsupported microphone sample format: {other:?}"));
+            return Err(anyhow!("不支持的音频采样格式: {other:?}"));
         }
     };
 
     stream
         .play()
-        .with_context(|| format!("Failed to start microphone stream on '{device_name}'"))?;
+        .with_context(|| format!("启动采集失败 {device_name}"))?;
 
     Ok(ActiveMicCapture {
         _stream: stream,
@@ -349,6 +347,17 @@ pub fn start_mic_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_default_input_returns_actionable_error() {
+        assert!(
+            require_microphone(None)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("文件识别")
+        );
+    }
 
     #[test]
     fn resampler_48k_to_16k_produces_exact_frame_rate() {

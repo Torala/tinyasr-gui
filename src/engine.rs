@@ -1,4 +1,4 @@
-use crate::audio::{LiveAudioParams, start_mic_capture};
+use crate::audio::{LiveAudioParams, start_capture};
 use crate::settings::AppSettings;
 use crate::typer::{ActiveWindowInfo, DictationInjector, format_words};
 use anyhow::{Context, Result, anyhow};
@@ -17,6 +17,7 @@ pub enum SessionMode {
     WriteExternal,
     /// Testing microphone and ASR inside the GUI preview only (does not type into external apps).
     TestPreviewOnly,
+    SystemAudio,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,6 +198,9 @@ fn ensure_models_loaded(
     if let Some((have, _)) = cached
         && *have == want
     {
+        if let Ok(mut s) = snapshot.write() {
+            s.status = EngineStatus::Idle;
+        }
         return Ok(());
     }
 
@@ -230,6 +234,28 @@ fn ensure_models_loaded(
 
     *cached = Some((want, models));
     Ok(())
+}
+
+fn recognition_language(models: &tinyasr::Models, settings: &AppSettings) -> String {
+    let model_langs = models.langs();
+    let requested = settings
+        .language
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+    match requested {
+        Some(code)
+            if model_langs.iter().any(|m| {
+                m.eq_ignore_ascii_case(code)
+                    || m.split(['-', '_'])
+                        .next()
+                        .is_some_and(|base| base.eq_ignore_ascii_case(code))
+            }) =>
+        {
+            code.to_string()
+        }
+        _ => model_langs.first().copied().unwrap_or("en").to_string(),
+    }
 }
 
 enum LoopExit {
@@ -372,6 +398,8 @@ fn engine_worker_loop(
                 Err(err) => {
                     if let Ok(mut s) = snapshot.write() {
                         s.status = EngineStatus::Error(err.to_string());
+                        s.active_mic_name.clear();
+                        s.active_mic_rate = 0;
                         s.partial_open.clear();
                         s.partial_tail.clear();
                     }
@@ -394,32 +422,14 @@ fn run_active_session(
     let (pcm_tx, pcm_rx) = mpsc::channel::<Vec<f32>>();
     audio_params.set_gain_and_gate(settings.mic_gain, settings.noise_gate_db);
 
-    let capture = start_mic_capture(
+    let capture = start_capture(
+        mode == SessionMode::SystemAudio,
         settings.selected_mic.as_deref(),
         Arc::clone(audio_params),
         Some(pcm_tx),
     )?;
 
-    let model_langs = models.langs();
-    let requested = settings
-        .language
-        .split(',')
-        .map(str::trim)
-        .find(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
-    let session_lang = match requested {
-        Some(code)
-            if model_langs.iter().any(|m| {
-                m.eq_ignore_ascii_case(code)
-                    || m.split(['-', '_'])
-                        .next()
-                        .is_some_and(|base| base.eq_ignore_ascii_case(code))
-            }) =>
-        {
-            code.to_string()
-        }
-        _ => model_langs.first().copied().unwrap_or("en").to_string(),
-    };
-
+    let session_lang = recognition_language(models, settings);
     let opts = tinyasr::Options {
         clock: None,
         decode_rtf: 0.1,
@@ -791,4 +801,192 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+pub fn transcribe_files(
+    paths: Vec<PathBuf>,
+    settings: AppSettings,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<()> {
+    let mut cached = None;
+    ensure_models_loaded(&mut cached, &settings, &Default::default())?;
+    let models = &cached.as_ref().unwrap().1;
+    let lang = recognition_language(models, &settings);
+    let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed) || tx.is_closed();
+    for (i, path) in paths.iter().enumerate() {
+        if cancelled() {
+            break;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let _ = tx.send(format!("[{}/{}] {name} · {lang}\n", i + 1, paths.len()));
+        let result = transcribe_file(path, models, &lang, &settings, cancelled);
+        if cancelled() {
+            let _ = tx.send("已取消\n".into());
+            break;
+        }
+        let text = result.unwrap_or_else(|e| format!("识别失败 · {e:#}"));
+        let _ = tx.send(format!("{text}\n\n"));
+    }
+    Ok(())
+}
+
+fn transcribe_file(
+    path: &Path,
+    models: &tinyasr::Models,
+    lang: &str,
+    settings: &AppSettings,
+    cancelled: impl Fn() -> bool,
+) -> Result<String> {
+    use symphonia::core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint};
+    let source = MediaSourceStream::new(Box::new(fs::File::open(path)?), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut reader = symphonia::default::get_probe()
+        .format(&hint, source, &Default::default(), &Default::default())
+        .context("文件损坏或格式不支持")?
+        .format;
+    let track = reader.default_track().context("没有音轨")?;
+    let id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &Default::default())
+        .context("无法解码此音轨")?;
+    let mut asr = tinyasr::Transcription::new(models, lang, settings.beam_size.max(1))
+        .map_err(anyhow::Error::msg)?;
+    let mut rate = None;
+    let mut resampler = None;
+    let mut words = Vec::new();
+    loop {
+        anyhow::ensure!(!cancelled(), "已取消");
+        let packet = match reader.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
+        };
+        if packet.track_id() != id {
+            continue;
+        }
+        let audio = decoder.decode(&packet)?;
+        let spec = *audio.spec();
+        let channels = spec.channels.count();
+        anyhow::ensure!(
+            channels > 0
+                && (8000..=384000).contains(&spec.rate)
+                && *rate.get_or_insert(spec.rate) == spec.rate,
+            "不支持的声道或采样率"
+        );
+        let mut samples = SampleBuffer::<f32>::new(audio.frames() as u64, spec);
+        samples.copy_interleaved_ref(audio);
+        let mono: Vec<_> = samples
+            .samples()
+            .chunks_exact(channels)
+            .map(|f| f.iter().sum::<f32>() / channels as f32)
+            .collect();
+        anyhow::ensure!(mono.iter().all(|v| v.is_finite()), "无效音频样本");
+        let r = resampler.get_or_insert_with(|| crate::audio::Resampler16k::new(spec.rate));
+        r.push_mono(&mono, |frame| asr.push(&frame));
+        for piece in asr.by_ref() {
+            words.extend(piece);
+        }
+    }
+    if let Some(tail) = resampler.context("没有音频数据")?.flush() {
+        asr.push(&tail);
+    }
+    asr.finish();
+    for piece in asr {
+        words.extend(piece);
+    }
+    if words.is_empty() {
+        return Ok("未检测到语音".into());
+    }
+    Ok(format_words(&words, settings.strip_trailing_period))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires TINYASR_MODELS and TINYASR_WAV containing Mandarin speech"]
+fn offline_file_batch_and_cancel() {
+    let settings = AppSettings {
+        custom_models_dir: std::env::var("TINYASR_MODELS").unwrap(),
+        model_file: "zh.tzf".into(),
+        ..Default::default()
+    };
+    let wav = PathBuf::from(std::env::var_os("TINYASR_WAV").unwrap());
+    let run = |paths, stop| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        transcribe_files(
+            paths,
+            settings.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(stop)),
+            tx,
+        )
+        .unwrap();
+        let mut text = String::new();
+        while let Ok(msg) = rx.try_recv() {
+            text.push_str(&msg);
+        }
+        println!("{text}");
+        text
+    };
+    let single = run(vec![wav.clone()], false);
+    assert!(!single.contains("识别失败") && !single.contains("未检测到语音"));
+    let batch = run(
+        vec![wav.clone(), PathBuf::from("Cargo.toml"), wav.clone()],
+        false,
+    );
+    assert_eq!(batch.matches("识别失败").count(), 1);
+    assert_eq!(batch.matches(single.lines().nth(1).unwrap()).count(), 2);
+    assert!(run(vec![wav], true).is_empty());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires Windows output device, TINYASR_MODELS"]
+fn missing_mic_then_loopback() {
+    let h = EngineHandle::spawn(AppSettings {
+        selected_mic: Some("__missing_test_device__".into()),
+        custom_models_dir: std::env::var("TINYASR_MODELS").unwrap(),
+        model_file: "zh.tzf".into(),
+        ..Default::default()
+    });
+    let wait = |expected: fn(&EngineStatus) -> bool| {
+        for _ in 0..300 {
+            let s = h.read_snapshot();
+            if expected(&s.status) {
+                println!("{:?} {} {}", s.status, s.active_mic_name, s.active_mic_rate);
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{:?}", h.read_snapshot().status);
+    };
+    h.send(EngineCommand::Start(SessionMode::WriteExternal));
+    wait(|s| matches!(s,EngineStatus::Error(msg) if msg.contains("麦克风")));
+    h.send(EngineCommand::Start(SessionMode::SystemAudio));
+    wait(|s| matches!(s, EngineStatus::Listening(SessionMode::SystemAudio)));
+    let playback = std::env::var_os("TINYASR_PLAY_TEST").is_some();
+    if playback {
+        let status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(New-Object System.Media.SoundPlayer($env:TINYASR_WAV)).PlaySync()",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        thread::sleep(Duration::from_millis(300));
+    }
+    h.send(EngineCommand::Stop);
+    wait(|s| matches!(s, EngineStatus::Idle));
+    if playback {
+        assert!(
+            h.read_snapshot()
+                .segments
+                .iter()
+                .any(|s| s.text.contains("语音识别"))
+        );
+    }
+    h.send(EngineCommand::Shutdown);
 }

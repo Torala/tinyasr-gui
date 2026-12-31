@@ -1,6 +1,6 @@
 [package]
 name = "tinyasr-gui"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 authors = ["Hr-ArshA <https://github.com/Hr-ArshA>"]
 description = "Desktop voice-to-text & universal program dictation GUI powered by Rust, Tailwind CSS, and tinyasr."
@@ -29,6 +29,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 dirs = "6.0"
 anyhow = "1.0"
+symphonia = { version = "0.5.5", features = ["mp3", "aac", "isomp4"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util"] }
 
